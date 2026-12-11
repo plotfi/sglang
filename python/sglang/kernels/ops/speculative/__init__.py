@@ -49,6 +49,8 @@ _TRITON_KERNELS = [
     ("reconstruct_tree", "reconstruct_indices_from_tree_mask_triton"),
     ("reconstruct_tree", "reconstruct_indices_from_tree_mask_func"),
     ("draft_params", "resolve_draft_params"),
+    ("draft_argmax_gather", "pack_shard_argmax"),
+    ("draft_argmax_gather", "select_global_argmax"),
 ]
 for _mod, _fn in _TRITON_KERNELS:
     register_kernel(
