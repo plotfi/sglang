@@ -48,6 +48,7 @@ _TRITON_KERNELS = [
     ("acceptance_estimator", "refit_acceptance"),
     ("reconstruct_tree", "reconstruct_indices_from_tree_mask_triton"),
     ("reconstruct_tree", "reconstruct_indices_from_tree_mask_func"),
+    ("draft_params", "resolve_draft_params"),
 ]
 for _mod, _fn in _TRITON_KERNELS:
     register_kernel(

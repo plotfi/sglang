@@ -1414,6 +1414,9 @@ class Envs:
     # ROCm (aiter): RMSNorm, with or without a residual add, runs kernels/ops/layernorm/add_rmsnorm_triton.py instead of
     # aiter's rmsnorm2d_fwd(_with_add) (same rounding points; the sum of squares runs in another order).
     SGLANG_USE_TRITON_ADD_RMSNORM = EnvBool(False)
+    # Speculative drafts: the slot-indexed sampling parameters (temperature clamp, greedy override, greedy mask; dspark_draft
+    # resolve_*_by_slot) run one Triton kernel (kernels/ops/speculative/draft_params.py) instead of ~7 ATen launches.
+    SGLANG_USE_TRITON_DRAFT_PARAMS = EnvBool(False)
     # Unified KV wired the fused qk-norm-rope kernel to decode only, so MTP
     # target-verify kept running the norm+RoPE as separate kernels. Set to 0 to
     # go back to the unfused chain on the verify path.

@@ -121,6 +121,11 @@ class DraftParams(NamedTuple):
     step_temperatures: torch.Tensor
 
 
+# The slot-indexed draft parameters in one Triton launch (kernels/ops/speculative/draft_params.py) instead of ~7 ATen
+# ones inside the draft graph; bitwise equal.
+_TRITON_DRAFT_PARAMS = envs.SGLANG_USE_TRITON_DRAFT_PARAMS.get()
+
+
 @functools.cache
 def _zero(device: torch.device) -> torch.Tensor:
     return torch.zeros((), dtype=torch.float32, device=device)
@@ -158,6 +163,18 @@ def resolve_greedy_rows_by_slot(
     row greedy at temperature 1. It is set for an all-greedy info: a greedy
     stand-in's rows are not in the table, and nothing reads a greedy row's
     temperature."""
+    if _TRITON_DRAFT_PARAMS and slots.is_cuda:
+        from sglang.kernels.ops.speculative.draft_params import resolve_draft_params
+
+        resolve_draft_params(
+            table.values[table.TEMPERATURE],
+            table.values[table.TOP_K],
+            slots,
+            force_greedy,
+            temperatures,
+            greedy_mask,
+        )
+        return
     torch.clamp(table.temperatures(slots), min=1e-5, out=temperatures)
     temperatures.masked_fill_(force_greedy, 1.0)
     torch.le(table.top_ks(slots), 1, out=greedy_mask)
@@ -175,6 +192,19 @@ def resolve_draft_params_by_slot(
     temperatures, greedy_mask, step_temperatures = (
         buf[: slots.shape[0]] for buf in out
     )
+    if _TRITON_DRAFT_PARAMS and slots.is_cuda:
+        from sglang.kernels.ops.speculative.draft_params import resolve_draft_params
+
+        resolve_draft_params(
+            table.values[table.TEMPERATURE],
+            table.values[table.TOP_K],
+            slots,
+            force_greedy,
+            temperatures,
+            greedy_mask,
+            step_temperatures,
+        )
+        return
     resolve_greedy_rows_by_slot(
         table,
         slots,
