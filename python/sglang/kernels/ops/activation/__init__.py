@@ -37,6 +37,7 @@ class SiluAndMulOp(BaseFusedOp):
         KernelBackend.JIT,
         KernelBackend.AOT,
         KernelBackend.AITER,
+        KernelBackend.TRITON,
         KernelBackend.TORCH,
     )
     capabilities = {
@@ -45,6 +46,9 @@ class SiluAndMulOp(BaseFusedOp):
         ),
         KernelBackend.JIT: CUDA_ONLY,
         KernelBackend.AITER: frozenset({CapabilityRequirement.HIP}),
+        KernelBackend.TRITON: frozenset(
+            {CapabilityRequirement.CUDA, CapabilityRequirement.HIP}
+        ),
     }
 
     def forward_native(
@@ -94,6 +98,15 @@ class SiluAndMulOp(BaseFusedOp):
         # matching the standard (unclamped) gated-SiLU used elsewhere.
         _aiter_silu_and_mul(out, input, 0.0)
         return out
+
+    def forward_triton(
+        self, input: torch.Tensor, out: Optional[torch.Tensor] = None
+    ) -> torch.Tensor:
+        from sglang.kernels.ops.activation.silu_and_mul_triton import (
+            silu_and_mul_triton,
+        )
+
+        return silu_and_mul_triton(input, out)
 
 
 _SILU_AND_MUL = register_fused_op(SiluAndMulOp(), __name__, "_SILU_AND_MUL")
