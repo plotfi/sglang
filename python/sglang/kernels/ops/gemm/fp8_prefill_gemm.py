@@ -16,6 +16,8 @@ import torch
 import triton
 import triton.language as tl
 
+from sglang.srt.environ import envs
+
 F8 = torch.float8_e4m3fn
 # Rows from which the CK GEMM (+ the row quantization) beats hipBLASLt, measured cold on MI355X
 # (bench_prefill_fp8_dense.py): the per-rank TP4 / TP8 shapes only from 2048 rows (aiter's default a8w8 config is
@@ -27,6 +29,10 @@ _MIN_ROWS = {(18432, 8192): 129, (8192, 8192): 129}
 # --tune-quant): 29 / 68 / 135 us for K 2048 / 4096 / 8192, 5.9-6.9 TB/s.
 _ROW_QUANT_CONFIGS = {2048: (1, 2), 4096: (1, 2), 8192: (1, 4)}
 _gemm_a8w8_ck = None
+_USE_TLX = envs.SGLANG_USE_TLX_FP8_PREFILL_GEMM.get()
+# Rows from which tlx.ops.mm_fp8 beats CK, MI355X under uTLX (tlx_ports/ck/test_mm_fp8.py, CUDA-graph timed): at the
+# 2048-row TP8 shards 0.62-0.86x of CK on QKV / O / pooler / unpooler, at 444 rows 0.92-1.13x.
+TLX_MIN_ROWS = 1024
 
 
 @triton.jit
@@ -133,9 +139,15 @@ def _gemm():
 
 
 def fp8_prefill_gemm(xq: torch.Tensor, xs: torch.Tensor, fp8_weight) -> torch.Tensor:
-    """``(xq * xs[:, None]) @ (wq * ws[:, None]).T`` in BF16 through aiter's CK a8w8 GEMM; it takes the activation
-    scales as [M, 1] and the channel scales as [N, 1], both FP32."""
+    """``(xq * xs[:, None]) @ (wq * ws[:, None]).T`` in BF16 through aiter's CK a8w8 GEMM, or under
+    ``SGLANG_USE_TLX_FP8_PREFILL_GEMM`` the vendored ``tlx.ops.mm_fp8`` (same contract) when it takes the operands;
+    CK takes the activation scales as [M, 1] and the channel scales as [N, 1], both FP32."""
     wq, ws = fp8_weight
+    if _USE_TLX and xq.shape[0] >= TLX_MIN_ROWS:
+        from sglang.kernels.ops.gemm.tlx import mm_fp8, mm_fp8_supported
+
+        if mm_fp8_supported(xq, wq):
+            return mm_fp8(xq, xs, wq, ws)
     return _gemm()(
         xq, wq, xs.view(-1, 1), ws.view(-1, 1), bias=None, dtype=torch.bfloat16
     )
