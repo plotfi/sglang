@@ -876,12 +876,8 @@ def _o_projection(attention, heads: torch.Tensor, gate: torch.Tensor) -> torch.T
 
 
 def _fp8_prefill_gemm_into(out, xq, xs, fp8_weight) -> None:
-    """``fp8_prefill_gemm`` written into ``out``, a row block of a preallocated output: the same aiter CK call
-    (no tuned config for these shapes, so no split-K)."""
-    from aiter import gemm_a8w8_ck
-
-    wq, ws = fp8_weight
-    gemm_a8w8_ck(xq, wq, xs.view(-1, 1), ws.view(-1, 1), out, None, 0)
+    """``fp8_prefill_gemm`` written into ``out``, a row block of a preallocated output."""
+    fp8_prefill_gemm(xq, xs, fp8_weight, out=out)
 
 
 def _ulysses_attention_local_gate(

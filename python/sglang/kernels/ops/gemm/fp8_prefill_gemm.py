@@ -30,9 +30,30 @@ _MIN_ROWS = {(18432, 8192): 129, (8192, 8192): 129}
 _ROW_QUANT_CONFIGS = {2048: (1, 2), 4096: (1, 2), 8192: (1, 4)}
 _gemm_a8w8_ck = None
 _USE_TLX = envs.SGLANG_USE_TLX_FP8_PREFILL_GEMM.get()
-# Rows from which tlx.ops.mm_fp8 beats CK, MI355X under uTLX (tlx_ports/ck/test_mm_fp8.py, CUDA-graph timed): at the
-# 2048-row TP8 shards 0.62-0.86x of CK on QKV / O / pooler / unpooler, at 444 rows 0.92-1.13x.
+# Rows from which tlx.ops.mm_fp8's own route beats CK, MI355X under uTLX (tlx_ports/ck/test_mm_fp8.py, CUDA-graph
+# timed): at the 2048-row TP8 shards 0.62-0.86x of CK on QKV / O / pooler / unpooler.
 TLX_MIN_ROWS = 1024
+# Below TLX_MIN_ROWS, per (N, K): (last row count, simple-kernel tile (block_m, block_n, block_k, warps, stages) or
+# None for the kernel's own route). Only the gathered Ulysses QKV / O weights reach the FP8 GEMM below 2048 rows
+# (_MIN_ROWS), e.g. the last prefill chunk's tail. CUDA-graph timed against CK on MI355X at 129..1023 rows
+# (tlx_ports/ck/sweep_all.py, then through this dispatch at 44 row counts): 0.65-0.99x of CK on QKV, 0.73-0.98x
+# on O, 0.87x summed.
+_TLX_SMALL_M = {
+    (18432, 8192): (
+        (192, (64, 256, 128, 8, 3)),
+        (511, (128, 128, 128, 4, 2)),
+        (512, None),
+        (767, (128, 128, 128, 4, 2)),
+        (1023, None),
+    ),
+    (8192, 8192): (
+        (255, (64, 64, 256, 8, 2)),
+        (383, (128, 64, 128, 8, 3)),
+        (575, (128, 128, 128, 8, 3)),
+        (767, None),
+        (1023, (128, 256, 128, 8, 3)),
+    ),
+}
 
 
 @triton.jit
@@ -138,16 +159,47 @@ def _gemm():
     return _gemm_a8w8_ck
 
 
-def fp8_prefill_gemm(xq: torch.Tensor, xs: torch.Tensor, fp8_weight) -> torch.Tensor:
+def fp8_prefill_gemm(
+    xq: torch.Tensor, xs: torch.Tensor, fp8_weight, out: torch.Tensor | None = None
+) -> torch.Tensor:
     """``(xq * xs[:, None]) @ (wq * ws[:, None]).T`` in BF16 through aiter's CK a8w8 GEMM, or under
     ``SGLANG_USE_TLX_FP8_PREFILL_GEMM`` the vendored ``tlx.ops.mm_fp8`` (same contract) when it takes the operands;
-    CK takes the activation scales as [M, 1] and the channel scales as [N, 1], both FP32."""
+    CK takes the activation scales as [M, 1] and the channel scales as [N, 1], both FP32. ``out``: a BF16 [M, N]
+    destination with unit column stride (a row block of a preallocated output)."""
     wq, ws = fp8_weight
-    if _USE_TLX and xq.shape[0] >= TLX_MIN_ROWS:
-        from sglang.kernels.ops.gemm.tlx import mm_fp8, mm_fp8_supported
+    if (tlx := _tlx_route(xq, wq)) is not None:
+        from sglang.kernels.ops.gemm.tlx import mm_fp8
 
-        if mm_fp8_supported(xq, wq):
-            return mm_fp8(xq, xs, wq, ws)
+        return mm_fp8(xq, xs, wq, ws, out, config=tlx[1])
+    if out is not None:
+        from aiter import gemm_a8w8_ck
+
+        # aiter has no tuned config for these shapes, so no split-K: the CK call writes ``out`` in place.
+        gemm_a8w8_ck(xq, wq, xs.view(-1, 1), ws.view(-1, 1), out, None, 0)
+        return out
     return _gemm()(
         xq, wq, xs.view(-1, 1), ws.view(-1, 1), bias=None, dtype=torch.bfloat16
     )
+
+
+def _tlx_route(xq: torch.Tensor, wq: torch.Tensor):
+    """``(True, tile or None)`` when ``SGLANG_USE_TLX_FP8_PREFILL_GEMM`` sends these operands to tlx.ops.mm_fp8 (its
+    own route from TLX_MIN_ROWS, else a measured _TLX_SMALL_M tile), else None (CK)."""
+    if not _USE_TLX:
+        return None
+    from sglang.kernels.ops.gemm.tlx import mm_fp8_supported
+
+    if not mm_fp8_supported(xq, wq):
+        return None
+    m = xq.shape[0]
+    if m >= TLX_MIN_ROWS:
+        return True, None
+    table = _TLX_SMALL_M.get(tuple(wq.shape))
+    if table is None:
+        return None
+    tile = next(t for last, t in table if m <= last)
+    if tile is None:
+        return True, None
+    from sglang.kernels.ops.gemm.tlx_mm_fp8 import Config
+
+    return True, Config(*tile, 1)
