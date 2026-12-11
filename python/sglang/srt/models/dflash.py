@@ -12,6 +12,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from sglang.kernels.ops.gemm.lmhead_splitk_fp32 import draft_splitk, draft_splitk_applies
 from sglang.kernels.ops.speculative.dflash import (
     dflash_grouped_conv,
     score_edges_triton,
@@ -82,6 +83,9 @@ _is_npu = is_npu()
 if _is_npu:
     from sgl_kernel_npu.operators.norm import split_qkv_rmsnorm_rope
 _is_gfx95 = is_hip() and is_gfx95_supported()
+# gfx950 SGLANG_ROCM_MUSE_TRITON_LMHEAD: the draft's decode-width context KV projection and fc slice on the split-K
+# Triton GEMM (lmhead_splitk_fp32.DRAFT_SPLITK) instead of hipBLASLt.
+_TRITON_DRAFT_GEMM = _is_gfx95 and envs.SGLANG_ROCM_MUSE_TRITON_LMHEAD.get()
 if muse_gfx95_like:
     from sglang.kernels.ops.gemm.bf16_tiled_small_m_gemm import (
         rowmajor_gemm,
@@ -439,7 +443,10 @@ class DFlashAttention(nn.Module):
             bias = (
                 self.qkv_proj.bias[kv_slice] if self.qkv_proj.bias is not None else None
             )
-            kv = F.linear(hidden_states, weight, bias)
+            if _TRITON_DRAFT_GEMM and bias is None and draft_splitk_applies(hidden_states, weight):
+                kv = draft_splitk(hidden_states, weight)
+            else:
+                kv = F.linear(hidden_states, weight, bias)
             k, v = kv.split([self.kv_size, self.kv_size], dim=-1)
         else:
             # Fallback: compute full QKV and discard Q (keeps compatibility with quantized weights).
@@ -1276,7 +1283,9 @@ class DFlashDraftModel(nn.Module):
         staged = decode_gathers.staging_view(
             target_hidden.shape[0], rows, target_hidden.dtype
         )
-        if muse_gfx95_like and rowmajor_gemm_applies(target_hidden, shard):
+        if _TRITON_DRAFT_GEMM and draft_splitk_applies(target_hidden, shard):
+            y = draft_splitk(target_hidden, shard, out=staged)
+        elif muse_gfx95_like and rowmajor_gemm_applies(target_hidden, shard):
             y = rowmajor_gemm(target_hidden, shard)
         elif staged is not None and target_hidden.dim() == 2:
             # The slice lands where the column gather reads it (no staging copy).
