@@ -117,7 +117,13 @@ for _bk in ("torch", "cute_dsl", "helion"):
 del _bk
 # gfx950 TLX collectives; see "TLX kernel backend" in kernels/README.md. The TP all-reduce
 # (SGLANG_USE_TLX_ALLREDUCE) and the Muse Spark sequence-parallel prefill collectives.
-for _fn in ("all_reduce", "all_gather", "reduce_scatter", "all_to_all"):
+for _fn in (
+    "all_reduce",
+    "all_gather",
+    "reduce_scatter",
+    "all_to_all",
+    "mm_all_reduce_norm_residual_norm",
+):
     register_kernel(
         KernelSpec(
             op=f"communication.tlx_{_fn}",
