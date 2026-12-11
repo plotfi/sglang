@@ -43,6 +43,13 @@ for _mod, _fn in _HC_NORM_KERNELS:
     )
 del _mod, _fn
 
+register_kernel(
+    KernelSpec(
+        op="layernorm.add_rmsnorm_triton",
+        backend=KernelBackend.TRITON,
+        target="sglang.kernels.ops.layernorm.add_rmsnorm_triton:add_rmsnorm_triton",
+    )
+)
 for _fn in ("fused_dual_residual_rmsnorm", "fused_rmsnorm"):
     register_kernel(
         KernelSpec(
