@@ -79,6 +79,14 @@ del _mod, _fn
 
 register_kernel(
     KernelSpec(
+        op="communication.peer_embedding",
+        backend=KernelBackend.TRITON,
+        target="sglang.kernels.ops.communication.peer_embedding:peer_embedding",
+        capabilities=frozenset({CapabilityRequirement.HIP}),
+    )
+)
+register_kernel(
+    KernelSpec(
         op="communication.engram_gather_peer",
         backend=KernelBackend.TRITON,
         target="sglang.kernels.ops.communication.engram_gather_peer:engram_gather_peer",
